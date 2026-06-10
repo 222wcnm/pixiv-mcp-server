@@ -1,15 +1,22 @@
 [project]
 name = "pixiv-mcp-server"
 version = "2.0.0"
-description = "A powerful Pixiv toolset for Large Language Models via MCP."
-authors = [{ name = "AI", email = "ai@example.com" }]
+description = "A Pixiv toolset for Large Language Models via MCP."
+authors = [{ name = "pixiv-mcp-server maintainers" }]
 license = { file = "LICENSE" }
 readme = "README.md"
 requires-python = ">=3.10"
+keywords = ["mcp", "pixiv", "llm", "model-context-protocol"]
 classifiers = [
+    "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
+    "Topic :: Internet",
+    "Typing :: Typed",
 ]
 dependencies = [
     "mcp>=1.0.0",
@@ -34,10 +41,43 @@ include = ["pixiv_mcp_server*"]
 
 [project.optional-dependencies]
 dev = [
-    "black",
-    "isort",
-    "mypy",
+    "coverage[toml]>=7.6.0",
+    "mypy>=1.10.0",
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.5.0",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM"]
+ignore = ["E501", "B008", "UP006", "UP035", "UP045", "ASYNC230", "ASYNC240"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["pixiv_mcp_server"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["pixiv_mcp_server"]
+warn_unused_configs = true
+ignore_missing_imports = true
+no_implicit_optional = false
 
 [build-system]
 requires = ["setuptools>=61.0"]

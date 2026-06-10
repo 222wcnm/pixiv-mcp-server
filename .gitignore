@@ -30,5 +30,16 @@ Thumbs.db
 # Python build artifacts
 *.egg-info/
 
-# Plan files
-*.md
+# Local Claude configuration
+.claude/
+
+# Python build artifacts
+dist/
+build/
+
+# Coverage/test artifacts
+.coverage
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

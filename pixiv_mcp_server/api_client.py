@@ -1,12 +1,13 @@
 import asyncio
 import logging
-from typing import Optional, Any, Dict
+from typing import Any, Dict
 
 from pixivpy3 import PixivError
 
 from .state import state
 
-logger = logging.getLogger('pixiv-mcp-server')
+logger = logging.getLogger("pixiv-mcp-server")
+
 
 class PixivAPIClient:
     """
@@ -17,7 +18,9 @@ class PixivAPIClient:
     def __init__(self, api):
         self.api = api
 
-    async def _call_api_with_auth_refresh(self, method_name: str, *args, **kwargs) -> Dict[str, Any]:
+    async def _call_api_with_auth_refresh(
+        self, method_name: str, *args, **kwargs
+    ) -> Dict[str, Any]:
         """
         一个封装了认证刷新逻辑的通用 API 调用方法。
         它同时处理异常和包含 'error' 键的返回字典。
@@ -27,11 +30,15 @@ class PixivAPIClient:
         result = await asyncio.to_thread(method, *args, **kwargs)
 
         # 检查返回结果是否为错误
-        if isinstance(result, dict) and 'error' in result:
-            error_message = str(result.get('error', '')).lower()
-            
+        if isinstance(result, dict) and "error" in result:
+            error_message = str(result.get("error", "")).lower()
+
             # 检查是否是认证相关的错误
-            if ('token' in error_message or 'authenticate' in error_message or 'oauth' in error_message) and state.refresh_token:
+            if (
+                "token" in error_message
+                or "authenticate" in error_message
+                or "oauth" in error_message
+            ) and state.refresh_token:
                 logger.info("Access token 可能已过期或无效，正在尝试刷新...")
                 async with state.auth_lock:
                     try:
@@ -50,7 +57,7 @@ class PixivAPIClient:
             else:
                 # 如果不是认证错误，则直接返回错误信息
                 return result
-        
+
         # 如果没有错误，直接返回结果
         return result
 
@@ -61,40 +68,41 @@ class PixivAPIClient:
         return await self._call_api_with_auth_refresh(method_name, *args, **kwargs)
 
     async def illust_detail(self, illust_id: int) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('illust_detail', illust_id)
+        return await self._call_api_with_auth_refresh("illust_detail", illust_id)
 
     async def illust_related(self, illust_id: int, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('illust_related', illust_id, **kwargs)
+        return await self._call_api_with_auth_refresh("illust_related", illust_id, **kwargs)
 
     async def illust_recommended(self, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('illust_recommended', **kwargs)
+        return await self._call_api_with_auth_refresh("illust_recommended", **kwargs)
 
     async def illust_ranking(self, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('illust_ranking', **kwargs)
+        return await self._call_api_with_auth_refresh("illust_ranking", **kwargs)
 
     async def search_illust(self, word: str, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('search_illust', word, **kwargs)
+        return await self._call_api_with_auth_refresh("search_illust", word, **kwargs)
 
     async def search_user(self, word: str, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('search_user', word, **kwargs)
+        return await self._call_api_with_auth_refresh("search_user", word, **kwargs)
 
     async def trending_tags_illust(self) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('trending_tags_illust')
+        return await self._call_api_with_auth_refresh("trending_tags_illust")
 
     async def illust_follow(self, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('illust_follow', **kwargs)
+        return await self._call_api_with_auth_refresh("illust_follow", **kwargs)
 
     async def user_bookmarks_illust(self, user_id: int, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('user_bookmarks_illust', user_id, **kwargs)
+        return await self._call_api_with_auth_refresh("user_bookmarks_illust", user_id, **kwargs)
 
     async def user_following(self, user_id: int, **kwargs) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('user_following', user_id, **kwargs)
-        
+        return await self._call_api_with_auth_refresh("user_following", user_id, **kwargs)
+
     async def ugoira_metadata(self, illust_id: int) -> Dict[str, Any]:
-        return await self._call_api_with_auth_refresh('ugoira_metadata', illust_id)
+        return await self._call_api_with_auth_refresh("ugoira_metadata", illust_id)
 
     async def download(self, url: str, **kwargs) -> None:
-        return await self._call_api_with_auth_refresh('download', url, **kwargs)
+        await self._call_api_with_auth_refresh("download", url, **kwargs)
+
 
 # 在 state 中初始化一个全局的 API 客户端实例
 # 这将在服务器启动时完成
