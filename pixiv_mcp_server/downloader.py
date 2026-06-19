@@ -7,10 +7,9 @@ import sys
 import time
 import zipfile
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 from urllib.parse import urlparse
 
-from .state import state
 from .utils import (
     _generate_filename,
     _sanitize_filename,
@@ -18,21 +17,30 @@ from .utils import (
     handle_api_error,
 )
 
+if TYPE_CHECKING:
+    from .state import PixivState
+
 logger = logging.getLogger("pixiv-mcp-server")
 HAS_FFMPEG = check_ffmpeg()
 
 
-def _update_task_status(task_id: str, status: str, message: str, details: Optional[Dict] = None):
+def _update_task_status(
+    app_state: "PixivState",
+    task_id: str,
+    status: str,
+    message: str,
+    details: Optional[Dict] = None,
+) -> None:
     """统一更新任务状态"""
-    if task_id not in state.download_tasks:
-        state.download_tasks[task_id] = {}
+    if task_id not in app_state.download_tasks:
+        app_state.download_tasks[task_id] = {}
 
-    state.download_tasks[task_id].update(
+    app_state.download_tasks[task_id].update(
         {
             "status": status,
             "message": message,
             "updated_at": time.time(),
-            "details": details or state.download_tasks[task_id].get("details", {}),
+            "details": details or app_state.download_tasks[task_id].get("details", {}),
         }
     )
     logger.info(f"任务 {task_id}: 状态更新为 {status} - {message}")
@@ -49,6 +57,7 @@ async def _sync_convert_ugoira(
     webp_lossless: bool = False,
     gif_preset: str = "ultrafast",
     gif_fps: Optional[int] = None,
+    cpu_bound_semaphore: Optional[asyncio.Semaphore] = None,
 ) -> str:
     """将 Ugoira 的 zip 文件同步转换为指定格式（webp/gif），并进行性能优化。"""
     temp_dir_path = Path(work_dir) / "temp_frames"
@@ -65,6 +74,8 @@ async def _sync_convert_ugoira(
                 duration = frame["delay"] / 1000.0
                 f.write(f"file '{os.path.basename(frame['file'])}'\n")
                 f.write(f"duration {duration}\n")
+            if frames:
+                f.write(f"file '{os.path.basename(frames[-1]['file'])}'\n")
 
         absolute_output_path = str(Path(output_path).resolve())
 
@@ -106,8 +117,6 @@ async def _sync_convert_ugoira(
                 "frame_list.txt",
                 "-vf",
                 vf_chain,
-                "-preset",
-                gif_preset,
                 "-threads",
                 cpu_threads,
                 "-y",
@@ -125,8 +134,6 @@ async def _sync_convert_ugoira(
                     "frame_list.txt",
                     "-filter:v",
                     f"fps={gif_fps}," + vf_chain,
-                    "-preset",
-                    gif_preset,
                     "-threads",
                     cpu_threads,
                     "-y",
@@ -135,10 +142,9 @@ async def _sync_convert_ugoira(
 
         creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
-        async with state.cpu_bound_semaphore:
-            logger.info(
-                f"开始动图合成 (格式: {format})... CPU并发: {state.cpu_bound_semaphore._value + 1}/{os.cpu_count() or 2}"
-            )
+        semaphore = cpu_bound_semaphore or asyncio.Semaphore(1)
+        async with semaphore:
+            logger.info(f"开始动图合成 (格式: {format})...")
             await asyncio.to_thread(
                 subprocess.run,
                 cmd,
@@ -171,6 +177,7 @@ async def _sync_convert_ugoira(
 
 
 async def _background_download_single(
+    app_state: "PixivState",
     task_id: str,
     illust_id: int,
     webp_quality: int,
@@ -180,33 +187,39 @@ async def _background_download_single(
     gif_fps: int | None,
 ):
     """在背景下载单个作品，并应用智能存储和命名规则，同时更新任务状态。"""
-    if not state.api_client:
-        _update_task_status(task_id, "failed", "API 客户端尚未初始化，下载任务取消。")
+    if not app_state.api_client:
+        _update_task_status(app_state, task_id, "failed", "API 客户端尚未初始化，下载任务取消。")
         return
 
-    _update_task_status(task_id, "pending", "任务已加入队列，等待处理。")
+    _update_task_status(app_state, task_id, "queued", "任务已加入队列，等待处理。")
 
-    async with state.download_semaphore:
-        _update_task_status(task_id, "downloading", f"开始处理作品 ID {illust_id}。")
-        try:
-            if not state.api_client:
-                _update_task_status(task_id, "failed", "API 客户端尚未初始化，下载任务取消。")
+    try:
+        async with app_state.download_semaphore:
+            _update_task_status(app_state, task_id, "downloading", f"开始处理作品 ID {illust_id}。")
+            if not app_state.api_client:
+                _update_task_status(
+                    app_state, task_id, "failed", "API 客户端尚未初始化，下载任务取消。"
+                )
                 return
-            detail_result = await state.api_client.illust_detail(illust_id)
+            detail_result = await app_state.api_client.illust_detail(illust_id)
             error = handle_api_error(detail_result)
             if error:
-                _update_task_status(task_id, "failed", f"无法获取作品信息: {error}")
+                _update_task_status(app_state, task_id, "failed", f"无法获取作品信息: {error}")
                 return
 
             illust = detail_result["illust"]
             _update_task_status(
-                task_id, "downloading", "成功获取作品信息。", {"illust_title": illust.get("title")}
+                app_state,
+                task_id,
+                "downloading",
+                "成功获取作品信息。",
+                {"illust_title": illust.get("title")},
             )
 
             page_count = illust.get("page_count", 1)
             illust_type = illust.get("type")
 
-            save_path_base = Path(state.download_path)
+            save_path_base = Path(app_state.download_path)
             if page_count > 1 or illust_type == "ugoira":
                 sub_folder_name = _sanitize_filename(
                     f"{illust_id} - {illust.get('title', 'Untitled')}"
@@ -217,29 +230,38 @@ async def _background_download_single(
 
             if illust_type == "ugoira":
                 if not HAS_FFMPEG:
-                    _update_task_status(task_id, "failed", "未找到 FFmpeg，无法处理动图。")
+                    _update_task_status(
+                        app_state, task_id, "failed", "未找到 FFmpeg，无法处理动图。"
+                    )
                     return
 
-                _update_task_status(task_id, "downloading", "正在获取动图元数据...")
-                metadata = await state.api_client.ugoira_metadata(illust_id)
+                _update_task_status(app_state, task_id, "downloading", "正在获取动图元数据...")
+                metadata = await app_state.api_client.ugoira_metadata(illust_id)
                 error = handle_api_error(metadata)
                 if error:
-                    _update_task_status(task_id, "failed", f"无法获取动图元数据: {error}")
+                    _update_task_status(
+                        app_state, task_id, "failed", f"无法获取动图元数据: {error}"
+                    )
                     return
 
                 zip_url = metadata["ugoira_metadata"]["zip_urls"]["medium"]
                 zip_filename = os.path.basename(urlparse(zip_url).path)
                 zip_path = save_path_base / zip_filename
 
-                _update_task_status(task_id, "downloading", "正在下载动图 .zip 文件...")
-                await state.api_client.download(zip_url, path=str(save_path_base))
+                _update_task_status(app_state, task_id, "downloading", "正在下载动图 .zip 文件...")
+                await app_state.api_client.download(zip_url, path=str(save_path_base))
 
-                output_format = state.ugoira_format
-                filename_base = _generate_filename(illust)
+                output_format = app_state.ugoira_format
+                filename_base = _generate_filename(
+                    illust, filename_template=app_state.filename_template
+                )
                 final_output_path = save_path_base / f"{filename_base}.{output_format}"
 
                 _update_task_status(
-                    task_id, "processing", f"动图 .zip 下载完成，准备合成为 {output_format}..."
+                    app_state,
+                    task_id,
+                    "processing",
+                    f"动图 .zip 下载完成，准备合成为 {output_format}...",
                 )
                 await _sync_convert_ugoira(
                     zip_path=str(zip_path),
@@ -252,10 +274,12 @@ async def _background_download_single(
                     webp_lossless=webp_lossless,
                     gif_preset=gif_preset,
                     gif_fps=gif_fps,
+                    cpu_bound_semaphore=app_state.cpu_bound_semaphore,
                 )
                 _update_task_status(
+                    app_state,
                     task_id,
-                    "success",
+                    "completed",
                     f"动图已成功保存至 {final_output_path}",
                     {"final_path": str(final_output_path)},
                 )
@@ -264,28 +288,42 @@ async def _background_download_single(
                 if page_count == 1:
                     url = illust["meta_single_page"]["original_image_url"]
                     file_ext = os.path.splitext(os.path.basename(urlparse(url).path))[1]
-                    filename = _generate_filename(illust) + file_ext
+                    filename = (
+                        _generate_filename(illust, filename_template=app_state.filename_template)
+                        + file_ext
+                    )
                     final_path = save_path_base / filename
-                    await state.api_client.download(url, path=str(save_path_base), name=filename)
+                    await app_state.api_client.download(
+                        url, path=str(save_path_base), name=filename
+                    )
                 else:
                     for i, page in enumerate(illust["meta_pages"]):
                         url = page["image_urls"]["original"]
                         file_ext = os.path.splitext(os.path.basename(urlparse(url).path))[1]
-                        filename = _generate_filename(illust, page_num=i) + file_ext
-                        await state.api_client.download(
+                        filename = (
+                            _generate_filename(
+                                illust,
+                                page_num=i,
+                                filename_template=app_state.filename_template,
+                            )
+                            + file_ext
+                        )
+                        await app_state.api_client.download(
                             url, path=str(save_path_base), name=filename
                         )
 
                 final_path = save_path_base
                 _update_task_status(
+                    app_state,
                     task_id,
-                    "success",
+                    "completed",
                     f"插画已成功下载至 {final_path}",
                     {"final_path": str(final_path)},
                 )
 
-        except Exception as e:
-            logger.error(
-                f"背景下载任务 ({task_id} - {illust_id}) 发生未预期错误: {e}", exc_info=True
-            )
-            _update_task_status(task_id, "failed", f"发生未预期错误: {str(e)}")
+    except asyncio.CancelledError:
+        _update_task_status(app_state, task_id, "cancelled", "任务已被用户取消。")
+        raise
+    except Exception as e:
+        logger.error(f"背景下载任务 ({task_id} - {illust_id}) 发生未预期错误: {e}", exc_info=True)
+        _update_task_status(app_state, task_id, "failed", f"发生未预期错误: {str(e)}")

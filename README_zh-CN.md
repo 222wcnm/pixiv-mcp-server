@@ -8,7 +8,7 @@
 - **详情与预览**: 获取插画详细信息，支持本地反代服务解决 Referer 限制，让 LLM 能直接看到图片。
 - **下载管理**: 支持后台异步下载插画（自动处理动图 Ugoira 转 GIF/WebP），并提供任务状态查询。
 - **个性化**: 支持查看用户收藏、关注列表和官方推荐（需认证）。
-- **规范输出**: 所有工具均返回结构化的 Pydantic 模型数据，方便 LLM 解析。
+- **规范输出**: 所有工具均返回结构化 JSON，并向客户端发布 MCP 输出 Schema。
 
 ## 🚀 快速开始
 
@@ -26,7 +26,7 @@ uv sync
 复制 `.env.example` 为 `.env`（如果不存在则手动创建），并设置环境变量：
 
 ```ini
-# (可选) Pixiv 认证 Token，用于访问个性化内容和下载 R-18 作品
+# Pixiv Refresh Token（Pixiv API 工具必需）
 # 获取方法见 get_token.py
 PIXIV_REFRESH_TOKEN=your_refresh_token_here
 
@@ -36,6 +36,8 @@ DOWNLOAD_PATH=./downloads
 # (可选) 代理设置 (如果在中国大陆，必须配置)
 HTTPS_PROXY=http://127.0.0.1:7890
 ```
+
+`HTTPS_PROXY` 会作为 PixivPy3 的 `http`/`https` requests 代理传入。预览图片反代拉取 Pixiv 上游图片时也会复用同一个代理地址。
 
 ### 3. 运行
 
@@ -52,6 +54,8 @@ uv run pixiv-mcp-server http --host 0.0.0.0 --port 8000
 # MCP Inspector 调试
 npx -y @modelcontextprotocol/inspector uv run pixiv-mcp-server
 ```
+
+HTTP 与 SSE transport 本身不提供鉴权。如果监听 `0.0.0.0` 等非本地地址，请放在带认证的反向代理之后，或通过防火墙限制访问来源。
 
 ### 4. MCP 客户端配置
 
@@ -95,8 +99,49 @@ npx -y @modelcontextprotocol/inspector uv run pixiv-mcp-server
 - `manage_download_tasks`: 查询或取消下载任务
 
 ### Utils
-- `next_page`: 翻页工具 (基于上一条指令上下文)
+- `next_page`: 基于显式 `cursor` 的翻页工具
 - `update_setting`: 动态更新服务器配置
+
+## v3 响应格式
+
+所有 MCP 工具都返回统一 envelope：
+
+```json
+{
+  "ok": true,
+  "data": {},
+  "error": null,
+  "meta": {},
+  "display_markdown": "可选的客户端展示 Markdown"
+}
+```
+
+`cards`、`illust`、`tags`、`task_ids`、`tasks`、`results` 等结构化字段位于 `data`。计数、提示消息、分页、是否需要重启等信息位于 `meta`。Markdown 只用于展示，不再作为主数据模型。
+
+分页不再依赖全局上一条指令状态。搜索和列表类工具在存在下一页时返回 `meta.pagination.cursor`：
+
+```json
+{
+  "meta": {
+    "pagination": {
+      "has_more": true,
+      "cursor": "..."
+    }
+  }
+}
+```
+
+将该值传给 `next_page(cursor)` 即可继续翻页。
+
+## v2 -> v3 迁移表
+
+| v2 | v3 |
+| --- | --- |
+| `next_page()` 依赖服务端上一条指令状态 | `next_page(cursor)` 使用 `meta.pagination.cursor` |
+| 顶层 `cards`、`illust`、`tags`、`task_ids`、`tasks` | 移入 `data` |
+| `markdown` / `summary` 作为主要输出 | `display_markdown` 仅作为可选展示文本 |
+| 顶层 `filtered_count`、`display_count`、分页信息 | 移入 `meta` |
+| `update_setting` 可尝试更新较多配置 | 仅允许运行时安全配置；代理、host、port、refresh token 需要重启 |
 
 ## 📦 Resources (资源)
 

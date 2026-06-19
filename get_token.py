@@ -137,7 +137,7 @@ def create_or_update_env_file(refresh_token: str):
                 "# [功能] 文件命名模板 (可选, 默认: '{author} - {title}_{id}')\n",
                 "FILENAME_TEMPLATE={author} - {title}_{id}\n\n",
                 "# [网络] 代理服务器设置 (可选, 默认禁用)\n",
-                "# https_proxy=http://127.0.0.1:7890\n",
+                "# HTTPS_PROXY=http://127.0.0.1:7890\n",
             ]
             env_path.write_text("".join(content), encoding="utf-8")
             print("\n✅ 配置文件已成功创建！")

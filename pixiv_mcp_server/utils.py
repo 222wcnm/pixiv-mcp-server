@@ -7,9 +7,11 @@ import sys
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote_plus
 
+from .models import tool_error
 from .state import state
 
 logger = logging.getLogger("pixiv-mcp-server")
+_PROXY_BASE_UNSET = object()
 
 
 def check_ffmpeg() -> bool:
@@ -35,9 +37,12 @@ def handle_api_error(response: dict) -> Optional[str]:
         return "API 响应为空。"
     if "error" in response:
         error_details = response["error"]
+        if not isinstance(error_details, dict):
+            return f"Pixiv API 错误: {error_details}"
         msg = error_details.get("message", "未知错误")
         reason = error_details.get("reason", "")
-        return f"Pixiv API 错误: {msg} - {reason}".strip()
+        suffix = f" - {reason}" if reason else ""
+        return f"Pixiv API 错误: {msg}{suffix}"
     return None
 
 
@@ -46,13 +51,16 @@ def _sanitize_filename(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]', "_", name)
 
 
-def _generate_filename(illust: dict, page_num: int = 0) -> str:
+def _generate_filename(
+    illust: dict, page_num: int = 0, *, filename_template: Optional[str] = None
+) -> str:
     """根据模板生成文件名"""
     author = _sanitize_filename(illust.get("user", {}).get("name", "UnknownAuthor"))
     title = _sanitize_filename(illust.get("title", "Untitled"))
     illust_id = illust.get("id", 0)
+    template = filename_template if filename_template is not None else state.filename_template
 
-    base_name = state.filename_template.format(author=author, title=title, id=illust_id)
+    base_name = _sanitize_filename(template.format(author=author, title=title, id=illust_id))
 
     if illust.get("page_count", 1) > 1:
         return f"{base_name}_p{page_num}"
@@ -88,10 +96,9 @@ def require_authentication(func: Callable) -> Callable:
     @functools.wraps(func)
     async def wrapper(*args, **kwargs):
         if not state.is_authenticated:
-            return {
-                "ok": False,
-                "error": "此功能需要认证。请在客户端配置 PIXIV_REFRESH_TOKEN 环境变量或确保认证成功。",
-            }
+            return tool_error(
+                "此功能需要认证。请在客户端配置 PIXIV_REFRESH_TOKEN 环境变量或确保认证成功。"
+            )
         return await func(*args, **kwargs)
 
     return wrapper
@@ -111,7 +118,7 @@ def ensure_json_serializable(func: Callable) -> Callable:
             # 使用 ensure_ascii=False 保留中文，default=str 兜底未知类型
             return json.loads(json.dumps(result, ensure_ascii=False, default=str))
         except Exception:
-            return {"ok": False, "error": "结果序列化失败，请检查服务端日志。"}
+            return tool_error("结果序列化失败，请检查服务端日志。")
 
     return wrapper
 
@@ -119,13 +126,19 @@ def ensure_json_serializable(func: Callable) -> Callable:
 # --------------------------- 预览直链注入辅助 ---------------------------
 
 
+def build_proxy_base(enabled: bool, host: str, port: int) -> Optional[str]:
+    if not enabled:
+        return None
+    return f"http://{host}:{port}/pximg?url="
+
+
 def _build_proxy_base() -> Optional[str]:
     """构造代理前缀，如果代理未启用则返回 None。"""
-    if not getattr(state, "preview_proxy_enabled", False):
-        return None
-    host = getattr(state, "preview_proxy_host", "127.0.0.1")
-    port = getattr(state, "preview_proxy_port", 8642)
-    return f"http://{host}:{port}/pximg?url="
+    return build_proxy_base(
+        getattr(state, "preview_proxy_enabled", False),
+        getattr(state, "preview_proxy_host", "127.0.0.1"),
+        getattr(state, "preview_proxy_port", 8642),
+    )
 
 
 def _inject_thumbnail_proxy(illust: Dict[str, Any], base: str) -> Dict[str, Any]:
@@ -155,7 +168,9 @@ def _inject_originals_proxy(illust: Dict[str, Any], base: str) -> List[str]:
     return originals
 
 
-def inject_proxy_urls_into_illust(illust: Dict[str, Any]) -> None:
+def inject_proxy_urls_into_illust(
+    illust: Dict[str, Any], proxy_base: Any = _PROXY_BASE_UNSET
+) -> None:
     """
     为单个插画对象注入 proxy_urls 字段（就地修改）。
 
@@ -163,7 +178,7 @@ def inject_proxy_urls_into_illust(illust: Dict[str, Any]) -> None:
     - square_medium, medium, large: 缩略图代理
     - originals: 原图代理列表
     """
-    base = _build_proxy_base()
+    base = _build_proxy_base() if proxy_base is _PROXY_BASE_UNSET else proxy_base
     if not base or not isinstance(illust, dict):
         return
 
@@ -181,17 +196,21 @@ def inject_proxy_urls_into_illust(illust: Dict[str, Any]) -> None:
         pass
 
 
-def inject_proxy_urls_into_illust_list(illusts: List[Dict[str, Any]]) -> None:
+def inject_proxy_urls_into_illust_list(
+    illusts: List[Dict[str, Any]], proxy_base: Any = _PROXY_BASE_UNSET
+) -> None:
     if not isinstance(illusts, list):
         return
     for illust in illusts:
         if isinstance(illust, dict):
-            inject_proxy_urls_into_illust(illust)
+            inject_proxy_urls_into_illust(illust, proxy_base=proxy_base)
 
 
-def inject_proxy_profile_urls_into_user(user: Dict[str, Any]) -> None:
+def inject_proxy_profile_urls_into_user(
+    user: Dict[str, Any], proxy_base: Any = _PROXY_BASE_UNSET
+) -> None:
     """为用户对象注入头像代理直链 proxy_profile_image_urls（就地修改）。"""
-    base = _build_proxy_base()
+    base = _build_proxy_base() if proxy_base is _PROXY_BASE_UNSET else proxy_base
     if not base or not isinstance(user, dict):
         return
     try:
@@ -208,7 +227,9 @@ def inject_proxy_profile_urls_into_user(user: Dict[str, Any]) -> None:
         pass
 
 
-def inject_proxy_profile_urls_into_user_previews(user_previews: List[Dict[str, Any]]) -> None:
+def inject_proxy_profile_urls_into_user_previews(
+    user_previews: List[Dict[str, Any]], proxy_base: Any = _PROXY_BASE_UNSET
+) -> None:
     if not isinstance(user_previews, list):
         return
     for preview in user_previews:
@@ -216,10 +237,12 @@ def inject_proxy_profile_urls_into_user_previews(user_previews: List[Dict[str, A
             continue
         user = preview.get("user")
         if isinstance(user, dict):
-            inject_proxy_profile_urls_into_user(user)
+            inject_proxy_profile_urls_into_user(user, proxy_base=proxy_base)
 
 
-def inject_proxy_into_trend_tags(trend_tags: List[Dict[str, Any]]) -> None:
+def inject_proxy_into_trend_tags(
+    trend_tags: List[Dict[str, Any]], proxy_base: Any = _PROXY_BASE_UNSET
+) -> None:
     if not isinstance(trend_tags, list):
         return
     for tag in trend_tags:
@@ -227,7 +250,7 @@ def inject_proxy_into_trend_tags(trend_tags: List[Dict[str, Any]]) -> None:
             continue
         illust = tag.get("illust")
         if isinstance(illust, dict):
-            inject_proxy_urls_into_illust(illust)
+            inject_proxy_urls_into_illust(illust, proxy_base=proxy_base)
 
 
 # --------------------------- 卡片渲染与结构化输出 ---------------------------
@@ -235,8 +258,8 @@ def inject_proxy_into_trend_tags(trend_tags: List[Dict[str, Any]]) -> None:
 
 def _is_nsfw(illust: Dict[str, Any]) -> bool:
     """判断插画是否为 R-18 内容。"""
-    return illust.get("x_restrict", 0) == 1 or any(
-        tag.get("name") == "R-18" for tag in illust.get("tags", [])
+    return illust.get("x_restrict", 0) in {1, 2} or any(
+        tag.get("name") in {"R-18", "R-18G"} for tag in illust.get("tags", [])
     )
 
 

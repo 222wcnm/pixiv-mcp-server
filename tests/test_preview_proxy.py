@@ -34,3 +34,30 @@ def test_preview_proxy_rejects_non_pixiv_host():
 
     assert response.status == 403
     assert "host not allowed" in _json_body(response)
+
+
+def test_preview_proxy_rejects_lookalike_pixiv_host():
+    request = make_mocked_request("GET", "/pximg?url=https://evilpximg.net/image.jpg")
+
+    response = asyncio.run(_handle_pximg(request, proxy=None))
+
+    assert response.status == 403
+    assert "host not allowed" in _json_body(response)
+
+
+def test_preview_proxy_rejects_nonstandard_port():
+    request = make_mocked_request("GET", "/pximg?url=https://i.pximg.net:8443/image.jpg")
+
+    response = asyncio.run(_handle_pximg(request, proxy=None))
+
+    assert response.status == 403
+    assert "host not allowed" in _json_body(response)
+
+
+def test_preview_proxy_rejects_malformed_port():
+    request = make_mocked_request("GET", "/pximg?url=https://i.pximg.net:invalid/image.jpg")
+
+    response = asyncio.run(_handle_pximg(request, proxy=None))
+
+    assert response.status == 403
+    assert "host not allowed" in _json_body(response)

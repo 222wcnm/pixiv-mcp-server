@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from typing import Optional
 
 import urllib3
-from dotenv import load_dotenv
 
 from .api_client import initialize_api_client
-from .config import settings
+from .auth import AuthService
+from .config import Settings, settings
 from .downloader import HAS_FFMPEG
 from .preview_proxy import start_preview_proxy
-from .state import state
+from .state import PixivState, state
+from .tools import create_server
 
 # 配置日志（在模块加载时执行）
 logging.basicConfig(
@@ -35,95 +36,18 @@ class AppContext:
     user_id: Optional[int]
 
 
-def _setup_environment():
-    """
-    加载并解析所有环境变量。
-
-    处理部分 MCP 客户端将值以 `KEY=VALUE` 形式传入的兼容性问题。
-    """
-    load_dotenv()
-
-    # 白名单动态生成自 config.py，并额外包含通用代理变量
-    whitelist_keys = {key.upper() for key in settings.model_fields}
-    whitelist_keys.update(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"])
-
-    # 快照环境，避免遍历过程中修改带来的副作用
-    env_snapshot = dict(os.environ)
-
-    # 修复 KEY=VALUE 格式的环境变量
-    _fix_key_value_format(whitelist_keys, env_snapshot)
-
-    # 解析多行 KEY=VALUE 文本
-    _parse_multiline_env(whitelist_keys, env_snapshot)
-
-
-def _fix_key_value_format(whitelist_keys: set, env_snapshot: dict):
-    """修复 KEY=VALUE 格式的环境变量"""
-    for key in list(whitelist_keys):
-        candidates = []
-        if key in env_snapshot:
-            candidates.append((key, env_snapshot[key]))
-        lower_key = key.lower()
-        if lower_key in env_snapshot and lower_key != key:
-            candidates.append((key, env_snapshot[lower_key]))
-
-        for target_key, raw_value in candidates:
-            if not isinstance(raw_value, str) or "=" not in raw_value:
-                continue
-            try:
-                k, v = raw_value.split("=", 1)
-                if k.strip().lower() == target_key.lower():
-                    os.environ[target_key] = v
-            except Exception:
-                pass
-
-
-def _parse_multiline_env(whitelist_keys: set, env_snapshot: dict):
-    """解析多行 KEY=VALUE 文本"""
-    for _any_key, any_value in env_snapshot.items():
-        if not isinstance(any_value, str) or "=" not in any_value:
-            continue
-        if "\n" not in any_value:
-            continue
-        for line in any_value.splitlines():
-            line = line.strip()
-            if not line or "=" not in line:
-                continue
-            try:
-                raw_k, raw_v = line.split("=", 1)
-                matched = next(
-                    (wk for wk in whitelist_keys if wk.lower() == raw_k.strip().lower()), None
-                )
-                if matched:
-                    os.environ[matched] = raw_v
-            except Exception:
-                pass
-
-
-def _try_authenticate() -> tuple[bool, Optional[int]]:
+def _try_authenticate(app_state: PixivState) -> tuple[bool, Optional[int]]:
     """
     尝试自动认证。
 
     Returns:
         (is_authenticated, user_id) 元组
     """
-    if not state.refresh_token:
-        logger.info("未在环境中找到 refresh_token，将以匿名模式运行。")
-        return False, None
-
-    logger.info("检测到 refresh_token，正在尝试自动认证...")
-    try:
-        state.api.auth(refresh_token=state.refresh_token)
-        user_id = state.api.user_id
-        logger.info(f"自动认证成功！用户ID: {user_id}")
-        return True, user_id
-    except Exception as e:
-        logger.warning(f"自动认证失败: {e}")
-        logger.warning("将以匿名模式运行。请检查 REFRESH_TOKEN 是否有效或网络/代理设置。")
-        return False, None
+    result = AuthService(app_state.api, app_state.refresh_token).authenticate()
+    return result.is_authenticated, result.user_id
 
 
-def _initialize_server():
+def _initialize_server(app_settings: Settings, app_state: PixivState) -> AppContext:
     """
     服务器启动时的初始化逻辑。
 
@@ -131,44 +55,41 @@ def _initialize_server():
     """
     logger.info("Pixiv MCP 服务器启动中...")
 
-    # 1. 设置环境变量
-    _setup_environment()
+    # 1. 初始化 API 客户端
+    initialize_api_client(app_state)
 
-    # 2. 初始化 API 客户端
-    initialize_api_client()
-
-    # 3. 启动预览代理（后台线程）
-    if state.preview_proxy_enabled:
+    # 2. 启动预览代理（后台线程）
+    if app_state.preview_proxy_enabled:
         try:
             start_preview_proxy(
-                host=state.preview_proxy_host,
-                port=state.preview_proxy_port,
-                proxy=settings.https_proxy,
+                host=app_state.preview_proxy_host,
+                port=app_state.preview_proxy_port,
+                proxy=app_settings.https_proxy,
             )
         except Exception as e:
             logger.warning(f"预览代理启动失败: {e}")
 
-    # 4. 创建下载目录
-    os.makedirs(state.download_path, exist_ok=True)
+    # 3. 创建下载目录
+    os.makedirs(app_state.download_path, exist_ok=True)
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-    # 5. 打印配置信息
-    logger.info(f"默认下载路径: {state.download_path}")
-    logger.info(f"文件名模板: {state.filename_template}")
+    # 4. 打印配置信息
+    logger.info(f"默认下载路径: {app_state.download_path}")
+    logger.info(f"文件名模板: {app_state.filename_template}")
     logger.info(f"FFmpeg支持: {'是' if HAS_FFMPEG else '否'}")
     logger.info(
-        f"预览代理: {'启用' if state.preview_proxy_enabled else '禁用'}"
+        f"预览代理: {'启用' if app_state.preview_proxy_enabled else '禁用'}"
         + (
             ""
-            if not state.preview_proxy_enabled
-            else f" (http://{state.preview_proxy_host}:{state.preview_proxy_port}/pximg?url=...)"
+            if not app_state.preview_proxy_enabled
+            else f" (http://{app_state.preview_proxy_host}:{app_state.preview_proxy_port}/pximg?url=...)"
         )
     )
 
-    # 6. 尝试认证
-    is_authenticated, user_id = _try_authenticate()
-    state.is_authenticated = is_authenticated
-    state.user_id = user_id
+    # 5. 尝试认证
+    is_authenticated, user_id = _try_authenticate(app_state)
+    app_state.is_authenticated = is_authenticated
+    app_state.user_id = user_id
 
     return AppContext(is_authenticated=is_authenticated, user_id=user_id)
 
@@ -204,21 +125,21 @@ def main():
     )
     args = parser.parse_args()
 
-    # 初始化服务器
-    _initialize_server()
-
-    # 延迟导入 mcp，避免循环依赖
-    from .tools import mcp
+    # 初始化服务器并基于同一份 Settings/PixivState 创建 MCP 实例
+    _initialize_server(settings, state)
+    mcp = create_server(settings, state)
 
     _warn_if_remote_transport_exposed(args.transport, args.host)
+    mcp.settings.host = args.host
+    mcp.settings.port = args.port
 
     # 根据传输模式启动服务器
     if args.transport == "sse":
         logger.info(f"启动 SSE 模式: http://{args.host}:{args.port}")
-        mcp.run(transport="sse", host=args.host, port=args.port)
+        mcp.run(transport="sse")
     elif args.transport == "http":
         logger.info(f"启动 HTTP 模式: http://{args.host}:{args.port}")
-        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+        mcp.run(transport="streamable-http")
     else:
         mcp.run(transport="stdio")
 

@@ -8,6 +8,23 @@ logger = logging.getLogger("pixiv-mcp-server")
 
 
 MAX_RESPONSE_BYTES = 20 * 1024 * 1024
+ALLOWED_IMAGE_DOMAINS = ("pximg.net", "pixiv.net")
+
+
+def _is_allowed_upstream_url(url: str) -> bool:
+    """Return whether a URL is a direct HTTPS request to an approved Pixiv image host."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return False
+
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return False
+    if port not in (None, 443):
+        return False
+    return any(host == domain or host.endswith(f".{domain}") for domain in ALLOWED_IMAGE_DOMAINS)
 
 
 async def _handle_pximg(request: web.Request, proxy: str | None) -> web.StreamResponse:
@@ -16,16 +33,14 @@ async def _handle_pximg(request: web.Request, proxy: str | None) -> web.StreamRe
         return web.json_response({"ok": False, "error": "missing url"}, status=400)
 
     try:
-        p = urlparse(url)
-    except Exception:
+        if urlparse(url).scheme != "https":
+            return web.json_response(
+                {"ok": False, "error": "only https urls are allowed"}, status=400
+            )
+    except ValueError:
         return web.json_response({"ok": False, "error": "invalid url"}, status=400)
 
-    if p.scheme != "https":
-        return web.json_response({"ok": False, "error": "only https urls are allowed"}, status=400)
-
-    # 仅允许 Pixiv 图片域名，避免滥用
-    host = (p.hostname or "").lower()
-    if not (host.endswith("pximg.net") or host.endswith("pixiv.net")):
+    if not _is_allowed_upstream_url(url):
         return web.json_response({"ok": False, "error": "host not allowed"}, status=403)
 
     headers = {
@@ -36,7 +51,9 @@ async def _handle_pximg(request: web.Request, proxy: str | None) -> web.StreamRe
 
     async with ClientSession(timeout=timeout) as session:
         try:
-            async with session.get(url, headers=headers, proxy=proxy) as resp:
+            async with session.get(
+                url, headers=headers, proxy=proxy, allow_redirects=False
+            ) as resp:
                 content_length = resp.headers.get("Content-Length")
                 if content_length and int(content_length) > MAX_RESPONSE_BYTES:
                     return web.json_response(
@@ -52,7 +69,9 @@ async def _handle_pximg(request: web.Request, proxy: str | None) -> web.StreamRe
                         )
 
                 ctype = resp.headers.get("Content-Type", "application/octet-stream")
-                response = web.Response(body=bytes(body), content_type=ctype, status=resp.status)
+                response = web.Response(
+                    body=bytes(body), headers={"Content-Type": ctype}, status=resp.status
+                )
                 response.headers["Cache-Control"] = "public, max-age=3600"
                 return response
         except Exception as e:

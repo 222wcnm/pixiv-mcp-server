@@ -5,6 +5,23 @@ def test_sanitize_filename_replaces_forbidden_characters():
     assert utils._sanitize_filename('a/b\\c*d?e:f"g<h>i|j') == "a_b_c_d_e_f_g_h_i_j"
 
 
+def test_generate_filename_sanitizes_template_literals(monkeypatch):
+    monkeypatch.setattr(utils.state, "filename_template", "../{author}/{title}_{id}")
+
+    filename = utils._generate_filename(
+        {
+            "id": 123,
+            "title": "Title",
+            "user": {"name": "Artist"},
+            "page_count": 1,
+        }
+    )
+
+    assert filename == ".._Artist_Title_123"
+    assert "/" not in filename
+    assert "\\" not in filename
+
+
 def test_get_next_params_advances_offset_and_preserves_params():
     current = {"offset": 10, "limit": 5, "keyword": "初音ミク"}
 
@@ -48,3 +65,14 @@ def test_extract_card_from_illust_detects_nsfw_and_preview():
     assert card["nsfw"] is True
     assert card["preferred_preview"] == "https://i.pximg.net/img-master/example.jpg"
     assert card["tags"] == ["R-18", "tag2"]
+
+
+def test_is_nsfw_detects_r18g_restriction_and_tag():
+    assert utils._is_nsfw({"x_restrict": 2, "tags": []}) is True
+    assert utils._is_nsfw({"x_restrict": 0, "tags": [{"name": "R-18G"}]}) is True
+
+
+def test_handle_api_error_accepts_string_error():
+    assert utils.handle_api_error({"error": "service unavailable"}) == (
+        "Pixiv API 错误: service unavailable"
+    )

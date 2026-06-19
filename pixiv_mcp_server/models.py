@@ -1,13 +1,40 @@
-"""
-Pydantic models for structured output in FastMCP tools.
-
-These models ensure type-safe data exchange between the MCP server and clients,
-with automatic validation against JSON schemas.
-"""
+"""Reusable Pydantic models for consumers that validate common tool responses."""
 
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
+
+
+class V3ToolResponse(BaseModel):
+    """Uniform v3 tool response envelope."""
+
+    ok: bool = Field(description="操作是否成功")
+    data: Optional[Any] = Field(default=None, description="结构化主数据")
+    error: Optional[str] = Field(default=None, description="错误信息")
+    meta: Dict[str, Any] = Field(default_factory=dict, description="分页、计数等元数据")
+    display_markdown: Optional[str] = Field(default=None, description="仅用于客户端展示的 Markdown")
+
+
+def tool_ok(
+    data: Any = None,
+    *,
+    meta: Optional[Dict[str, Any]] = None,
+    display_markdown: Optional[str] = None,
+) -> Dict[str, Any]:
+    response: Dict[str, Any] = {
+        "ok": True,
+        "data": {} if data is None else data,
+        "error": None,
+        "meta": meta or {},
+    }
+    if display_markdown is not None:
+        response["display_markdown"] = display_markdown
+    return response
+
+
+def tool_error(error: str, *, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return {"ok": False, "data": None, "error": error, "meta": meta or {}}
+
 
 # ========================= Card Models =========================
 
@@ -95,7 +122,9 @@ class DownloadTask(BaseModel):
 
     task_id: str = Field(description="任务ID")
     illust_id: int = Field(description="作品ID")
-    status: str = Field(description="任务状态: queued/downloading/completed/failed/cancelled")
+    status: str = Field(
+        description="任务状态: queued/downloading/processing/completed/failed/cancelled"
+    )
     message: str = Field(description="状态消息")
     file_path: Optional[str] = Field(default=None, description="下载文件路径")
 

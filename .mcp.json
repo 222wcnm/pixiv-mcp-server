@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "pixiv": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "D:/MCP_Projects/pixiv-mcp-server",
+        "run",
+        "pixiv-mcp-server"
+      ],
+      "env": {}
+    }
+  }
+}

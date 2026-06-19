@@ -8,7 +8,7 @@ A Model Context Protocol (MCP) server for Pixiv, enabling LLMs to search, browse
 - **Details & Previews**: Get detailed illustration info with a local proxy to bypass Referer restrictions, allowing LLMs to see images.
 - **Download Management**: Asynchronous background downloads (auto-converts Ugoira to GIF/WebP) with task status tracking.
 - **Personalization**: Access user bookmarks, following lists, and official recommendations (Authentication required).
-- **Structured Output**: All tools return Pydantic models for type-safe and easy-to-parse data.
+- **Structured Output**: All tools return structured JSON and publish an MCP output schema for clients.
 
 ## 🚀 Quick Start
 
@@ -25,7 +25,7 @@ uv sync
 Copy `.env.example` to `.env` (create if missing) and set environment variables:
 
 ```ini
-# (Optional) Pixiv Refresh Token for personalized content & R-18 downloads
+# Pixiv Refresh Token (required for Pixiv API tools)
 # See get_token.py for instructions
 PIXIV_REFRESH_TOKEN=your_refresh_token_here
 
@@ -35,6 +35,8 @@ DOWNLOAD_PATH=./downloads
 # (Optional) Proxy settings (Required in some regions)
 HTTPS_PROXY=http://127.0.0.1:7890
 ```
+
+`HTTPS_PROXY` is passed to PixivPy3 as both `http` and `https` requests proxies. The preview image proxy uses the same proxy URL when it fetches upstream Pixiv images.
 
 ### 3. Running
 
@@ -51,6 +53,8 @@ uv run pixiv-mcp-server http --host 0.0.0.0 --port 8000
 # Debug with MCP Inspector
 npx -y @modelcontextprotocol/inspector uv run pixiv-mcp-server
 ```
+
+HTTP and SSE transports do not add authentication by themselves. If you bind to a non-local host such as `0.0.0.0`, place the server behind an authenticated reverse proxy or restrict network access.
 
 ### 4. MCP Client Configuration
 
@@ -94,8 +98,49 @@ Add the following to your MCP client (e.g., Claude Desktop):
 - `manage_download_tasks`: Query or cancel download tasks
 
 ### Utils
-- `next_page`: Fetch next page based on previous command context
+- `next_page`: Fetch next page from an explicit `cursor`
 - `update_setting`: Update server configuration at runtime
+
+## v3 Response Format
+
+All MCP tools return the same envelope:
+
+```json
+{
+  "ok": true,
+  "data": {},
+  "error": null,
+  "meta": {},
+  "display_markdown": "optional markdown for clients"
+}
+```
+
+Structured fields such as `cards`, `illust`, `tags`, `task_ids`, `tasks`, and `results` live under `data`. Counts, messages, pagination, and restart hints live under `meta`. Markdown is display-only and should not be treated as the data model.
+
+Pagination is stateless. Search/list tools return `meta.pagination.cursor` when another page exists:
+
+```json
+{
+  "meta": {
+    "pagination": {
+      "has_more": true,
+      "cursor": "..."
+    }
+  }
+}
+```
+
+Pass that value to `next_page(cursor)` to continue.
+
+## v2 to v3 Migration
+
+| v2 | v3 |
+| --- | --- |
+| `next_page()` used server-side previous-command state | `next_page(cursor)` uses `meta.pagination.cursor` |
+| `cards`, `illust`, `tags`, `task_ids`, `tasks` at top level | Moved under `data` |
+| `markdown` / `summary` as primary output | `display_markdown` is optional display text |
+| `filtered_count`, `display_count`, pagination at top level | Moved under `meta` |
+| `update_setting` accepted broad keys | Only runtime-safe keys are accepted; proxy, host, port, and refresh token require restart |
 
 ## 📦 Resources
 
