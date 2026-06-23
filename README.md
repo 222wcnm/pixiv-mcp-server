@@ -26,7 +26,7 @@ Copy `.env.example` to `.env` (create if missing) and set environment variables:
 
 ```ini
 # Pixiv Refresh Token (required for Pixiv API tools)
-# See get_token.py for instructions
+# Recommended: run `uvx gppt login -j` and copy the JSON `refresh_token`
 PIXIV_REFRESH_TOKEN=your_refresh_token_here
 
 # (Optional) Download path, defaults to ./downloads
@@ -37,6 +37,21 @@ HTTPS_PROXY=http://127.0.0.1:7890
 ```
 
 `HTTPS_PROXY` is passed to PixivPy3 as both `http` and `https` requests proxies. The preview image proxy uses the same proxy URL when it fetches upstream Pixiv images.
+
+Recommended ways to obtain a Pixiv Refresh Token:
+
+```bash
+# Preferred: browser OAuth flow maintained by gppt
+uvx gppt login -j
+
+# If your network needs a proxy
+HTTPS_PROXY=http://127.0.0.1:7890 uvx gppt login -j
+
+# Fallback: built-in manual callback helper
+uv run python get_token.py --env-file .env
+```
+
+The built-in helper writes `.env` next to `get_token.py` by default. If writing `.env` fails, it will show the target path and ask before printing the full `PIXIV_REFRESH_TOKEN=...` line for manual saving.
 
 ### 3. Running
 

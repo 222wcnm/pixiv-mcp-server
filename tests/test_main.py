@@ -36,3 +36,14 @@ def test_main_configures_fastmcp_transport_without_unsupported_kwargs(
     assert fake_mcp.settings.host == "127.0.0.2"
     assert fake_mcp.settings.port == 9001
     assert calls == [{"transport": expected_transport}]
+
+
+def test_warn_missing_refresh_token_logs_recovery_commands(caplog):
+    fake_state = SimpleNamespace(refresh_token="")
+
+    main_module._warn_missing_refresh_token(fake_state)
+
+    messages = "\n".join(record.message for record in caplog.records)
+    assert "PIXIV_REFRESH_TOKEN" in messages
+    assert "uvx gppt login -j" in messages
+    assert "uv run python get_token.py --env-file .env" in messages

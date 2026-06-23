@@ -47,6 +47,14 @@ def _try_authenticate(app_state: PixivState) -> tuple[bool, Optional[int]]:
     return result.is_authenticated, result.user_id
 
 
+def _warn_missing_refresh_token(app_state: PixivState) -> None:
+    if app_state.refresh_token:
+        return
+    logger.warning("未检测到 PIXIV_REFRESH_TOKEN；需要认证的 Pixiv 工具将不可用。")
+    logger.warning("推荐运行 `uvx gppt login -j` 获取 refresh_token，然后写入项目 .env。")
+    logger.warning("也可以运行 `uv run python get_token.py --env-file .env` 使用内置向导。")
+
+
 def _initialize_server(app_settings: Settings, app_state: PixivState) -> AppContext:
     """
     服务器启动时的初始化逻辑。
@@ -87,6 +95,7 @@ def _initialize_server(app_settings: Settings, app_state: PixivState) -> AppCont
     )
 
     # 5. 尝试认证
+    _warn_missing_refresh_token(app_state)
     is_authenticated, user_id = _try_authenticate(app_state)
     app_state.is_authenticated = is_authenticated
     app_state.user_id = user_id

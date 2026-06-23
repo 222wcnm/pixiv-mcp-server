@@ -1,7 +1,11 @@
 import asyncio
 import logging
+from collections import OrderedDict
+from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from pixivpy3 import AppPixivAPI
 
@@ -12,6 +16,19 @@ if TYPE_CHECKING:
     from .api_client import PixivAPIClient
 
 logger = logging.getLogger("pixiv-mcp-server")
+
+PAGINATION_CACHE_TTL_SECONDS = 15 * 60
+PAGINATION_CACHE_MAX_ENTRIES = 32
+
+
+@dataclass
+class PaginationCacheEntry:
+    items: list[Any]
+    cursor_payload: Dict[str, Any]
+    created_at: float
+
+    def is_expired(self, now: float) -> bool:
+        return now - self.created_at > PAGINATION_CACHE_TTL_SECONDS
 
 
 def _build_api_options(app_settings: Settings) -> dict[str, Any]:
@@ -62,6 +79,7 @@ class PixivState:
         self.download_service = DownloadService(
             self.download_tasks, self.background_tasks, app_state=self
         )
+        self.pagination_cache: OrderedDict[str, PaginationCacheEntry] = OrderedDict()
 
         # 动图输出格式 (gif, webp)
         self.ugoira_format = app_settings.ugoira_format
@@ -76,6 +94,42 @@ class PixivState:
         # 代理由 PixivPy3 作为 Requests 参数读取
         if app_settings.https_proxy:
             logger.info(f"已配置代理: {mask_proxy_url(app_settings.https_proxy)}")
+
+    def _prune_pagination_cache(self) -> None:
+        now = monotonic()
+        expired_keys = [
+            cache_id
+            for cache_id, entry in self.pagination_cache.items()
+            if entry.is_expired(now)
+        ]
+        for cache_id in expired_keys:
+            self.pagination_cache.pop(cache_id, None)
+
+        while len(self.pagination_cache) > PAGINATION_CACHE_MAX_ENTRIES:
+            self.pagination_cache.popitem(last=False)
+
+    def create_pagination_cache(
+        self, items: list[Any], cursor_payload: Dict[str, Any]
+    ) -> str:
+        self._prune_pagination_cache()
+        cache_id = uuid4().hex
+        self.pagination_cache[cache_id] = PaginationCacheEntry(
+            items=list(items),
+            cursor_payload=cursor_payload,
+            created_at=monotonic(),
+        )
+        self._prune_pagination_cache()
+        return cache_id
+
+    def get_pagination_cache(self, cache_id: str) -> PaginationCacheEntry | None:
+        self._prune_pagination_cache()
+        entry = self.pagination_cache.get(cache_id)
+        if entry:
+            self.pagination_cache.move_to_end(cache_id)
+        return entry
+
+    def drop_pagination_cache(self, cache_id: str) -> None:
+        self.pagination_cache.pop(cache_id, None)
 
 
 # 创建全局唯一的 state 实例

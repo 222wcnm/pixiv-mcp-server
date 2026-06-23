@@ -23,6 +23,9 @@ import urllib3
 # --- 核心类定义 ---
 
 
+DEFAULT_ENV_PATH = Path(__file__).resolve().parent / ".env"
+
+
 class PixivTokenGenerator:
     """封装了获取 Pixiv Token 所有必要逻辑的类。"""
 
@@ -105,9 +108,33 @@ class PixivTokenGenerator:
 # --- 辅助函数 ---
 
 
-def create_or_update_env_file(refresh_token: str):
+def _mask_token(token: str) -> str:
+    if len(token) <= 12:
+        return "*" * len(token)
+    return f"{token[:6]}...{token[-6:]}"
+
+
+def _offer_manual_token_fallback(refresh_token: str, env_path: Path, error: Exception) -> None:
+    print(f"\n[错误] 写入 .env 文件失败: {error}")
+    print(f"   [路径] 目标路径: {env_path.resolve()}")
+    print(f"   [Token] Token 已成功获取但尚未保存: {_mask_token(refresh_token)}")
+    print("   请检查文件是否被编辑器/安全软件占用，或改用 --env-file 指定其他路径。")
+
+    choice = (
+        input("是否在当前终端显示完整 PIXIV_REFRESH_TOKEN 行以便手动保存? (y/n): ")
+        .strip()
+        .lower()
+    )
+    if choice == "y":
+        print("\n请将下面这一行保存到 .env 文件中：")
+        print(f"PIXIV_REFRESH_TOKEN={refresh_token}")
+    else:
+        print("已隐藏完整 Token。请重新运行脚本或指定可写入的 --env-file 路径。")
+
+
+def create_or_update_env_file(refresh_token: str, env_path: Path = DEFAULT_ENV_PATH) -> bool:
     """安全地创建或更新 .env 文件，只修改 PIXIV_REFRESH_TOKEN。"""
-    env_path = Path(".env")
+    env_path = env_path.expanduser()
     token_line = f"PIXIV_REFRESH_TOKEN={refresh_token}"
 
     if env_path.exists():
@@ -123,32 +150,37 @@ def create_or_update_env_file(refresh_token: str):
                 lines.insert(0, token_line)
 
             env_path.write_text("\n".join(lines), encoding="utf-8")
-            print("\n✅ 配置文件已成功更新！")
-            print(f"   📁 文件路径: {env_path.resolve()}")
+            print("\n[成功] 配置文件已成功更新！")
+            print(f"   [路径] 文件路径: {env_path.resolve()}")
+            return True
         except Exception as e:
-            print(f"\n❌ 更新 .env 文件失败: {e}")
-    else:
-        try:
-            content = [
-                "# [核心] Pixiv API 认证令牌 (必须)\n",
-                f"{token_line}\n\n",
-                "# [功能] 文件下载路径 (可选, 默认为 './downloads')\n",
-                "DOWNLOAD_PATH=./downloads\n\n",
-                "# [功能] 文件命名模板 (可选, 默认: '{author} - {title}_{id}')\n",
-                "FILENAME_TEMPLATE={author} - {title}_{id}\n\n",
-                "# [网络] 代理服务器设置 (可选, 默认禁用)\n",
-                "# HTTPS_PROXY=http://127.0.0.1:7890\n",
-            ]
-            env_path.write_text("".join(content), encoding="utf-8")
-            print("\n✅ 配置文件已成功创建！")
-            print(f"   📁 文件路径: {env_path.resolve()}")
-        except Exception as e:
-            print(f"\n❌ 创建 .env 文件失败: {e}")
+            _offer_manual_token_fallback(refresh_token, env_path, e)
+            return False
+
+    try:
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        content = [
+            "# [核心] Pixiv API 认证令牌 (必须)\n",
+            f"{token_line}\n\n",
+            "# [功能] 文件下载路径 (可选, 默认为 './downloads')\n",
+            "DOWNLOAD_PATH=./downloads\n\n",
+            "# [功能] 文件命名模板 (可选, 默认: '{author} - {title}_{id}')\n",
+            "FILENAME_TEMPLATE={author} - {title}_{id}\n\n",
+            "# [网络] 代理服务器设置 (可选, 默认禁用)\n",
+            "# HTTPS_PROXY=http://127.0.0.1:7890\n",
+        ]
+        env_path.write_text("".join(content), encoding="utf-8")
+        print("\n[成功] 配置文件已成功创建！")
+        print(f"   [路径] 文件路径: {env_path.resolve()}")
+        return True
+    except Exception as e:
+        _offer_manual_token_fallback(refresh_token, env_path, e)
+        return False
 
 
-def get_existing_refresh_token() -> Optional[str]:
+def get_existing_refresh_token(env_path: Path = DEFAULT_ENV_PATH) -> Optional[str]:
     """检查现有的.env文件并返回Refresh Token。"""
-    env_path = Path(".env")
+    env_path = env_path.expanduser()
     if not env_path.exists():
         return None
 
@@ -162,24 +194,25 @@ def get_existing_refresh_token() -> Optional[str]:
     return None
 
 
-def print_header():
+def print_header(env_path: Path = DEFAULT_ENV_PATH):
     """打印程序标题。"""
     print("=" * 60)
-    print("🎨      Pixiv Token 获取与配置向导      🎨")
+    print("Pixiv Token 获取与配置向导")
     print("=" * 60)
     print("本工具将引导您完成认证，并为您的 Pixiv MCP 服务器生成配置文件。")
+    print(f"\n[信息] 目标配置文件: {env_path.expanduser().resolve()}")
 
-    existing_token = get_existing_refresh_token()
+    existing_token = get_existing_refresh_token(env_path)
     if existing_token:
-        print("\nℹ️ 检测到现有配置文件 (.env)。")
+        print("\n[信息] 检测到现有配置文件 (.env)。")
     else:
-        print("\nℹ️ 未检测到现有配置文件 (.env)。")
+        print("\n[信息] 未检测到现有配置文件 (.env)。")
 
 
 # --- 主流程函数 ---
 
 
-def get_new_token_flow(generator: PixivTokenGenerator) -> bool:
+def get_new_token_flow(generator: PixivTokenGenerator, env_path: Path) -> bool:
     """处理获取新 Token 的完整流程。"""
     attempt_count = 0
     max_attempts = 3
@@ -190,36 +223,36 @@ def get_new_token_flow(generator: PixivTokenGenerator) -> bool:
         auth_url = generator.get_auth_url(code_challenge)
 
         print(f"\n{'=' * 20} 尝试 #{attempt_count}/{max_attempts} {'=' * 20}")
-        print("📝 请严格按照以下步骤操作：")
+        print("请严格按照以下步骤操作：")
         print("-" * 50)
         print("1. 在你的浏览器中，先按 F12 打开【开发者工具】。")
         print("2. 在开发者工具中，切换到【网络(Network)】标签页。")
-        print("3. ✨【重要】确保【Preserve log】或【保留日志】选项是勾选状态！")
+        print("3. 【重要】确保【Preserve log】或【保留日志】选项是勾选状态！")
         print("4. 我们将为您自动打开一个登录链接，请在页面中【完成登录】。")
         print("5. 登录后，回到【开发者工具】找到 `callback?...` 请求，并【完整复制】它的URL。")
         print("-" * 50)
 
-        input("👉 请仔细阅读以上步骤。准备好后，请按【回车键】，我们将为您打开浏览器...")
+        input("请仔细阅读以上步骤。准备好后，请按【回车键】，我们将为您打开浏览器...")
 
         try:
             webbrowser.open(auth_url)
-            print("\n✅ 已在您的默认浏览器中打开登录链接。现在请在浏览器中完成操作。")
-            print(f"   🔗 如果浏览器没有自动打开，请手动访问: {auth_url}")
+            print("\n[成功] 已在您的默认浏览器中打开登录链接。现在请在浏览器中完成操作。")
+            print(f"   [链接] 如果浏览器没有自动打开，请手动访问: {auth_url}")
         except Exception as e:
-            print(f"❌ 自动打开浏览器失败: {e}。请手动复制下面的链接访问：")
-            print(f"   🔗 {auth_url}")
+            print(f"[错误] 自动打开浏览器失败: {e}。请手动复制下面的链接访问：")
+            print(f"   [链接] {auth_url}")
 
         code = None
         while True:
             callback_url = input(
-                "\n👉 请将您在浏览器中复制的完整 `callback` URL 粘贴到此处 (输入 'q' 退出): "
+                "\n请将您在浏览器中复制的完整 `callback` URL 粘贴到此处 (输入 'q' 退出): "
             ).strip()
             if callback_url.lower() == "q":
-                print("❌ 操作已由用户手动取消。")
+                print("[错误] 操作已由用户手动取消。")
                 return False
 
             if not callback_url:
-                print("❗ 您没有输入任何内容，请重新粘贴。")
+                print("[注意] 您没有输入任何内容，请重新粘贴。")
                 continue
 
             try:
@@ -227,75 +260,77 @@ def get_new_token_flow(generator: PixivTokenGenerator) -> bool:
                 extracted_code = query_params.get("code", [None])[0]
 
                 if extracted_code:
-                    print("\n✅ 成功提取授权码(code)！")
+                    print("\n[成功] 成功提取授权码(code)！")
                     code = extracted_code
                     break
                 else:
-                    print("❌ 错误：您粘贴的URL中未能找到`code`参数。请重试。")
+                    print("[错误] 错误：您粘贴的URL中未能找到`code`参数。请重试。")
             except Exception:
-                print("❌ 解析URL时发生错误，请确认您粘贴的是一个有效的URL。请重试。")
+                print("[错误] 解析URL时发生错误，请确认您粘贴的是一个有效的URL。请重试。")
 
-        print("⏳ 正在用授权码换取最终的 Refresh Token...")
+        print("正在用授权码换取最终的 Refresh Token...")
         token_response = generator.exchange_code_for_token(code, code_verifier)
 
         if "refresh_token" in token_response:
             refresh_token = token_response["refresh_token"]
-            print("\n🎉 恭喜！成功获取 Refresh Token!")
-            create_or_update_env_file(refresh_token)
-            return True
+            print("\n[成功] 恭喜！成功获取 Refresh Token!")
+            if create_or_update_env_file(refresh_token, env_path):
+                return True
+            print("\n[错误] Refresh Token 未能保存，请处理上面的提示后重试。")
+            return False
         else:
-            print("\n❌ 获取 Token 失败:")
+            print("\n[错误] 获取 Token 失败:")
             print(json.dumps(token_response, indent=2, ensure_ascii=False))
             print("\n" + "!" * 20)
-            print("❗ 失败原因通常是授权码已过期(操作太慢)、已被使用或网络连接问题。")
+            print("[注意] 失败原因通常是授权码已过期(操作太慢)、已被使用或网络连接问题。")
 
             if attempt_count < max_attempts:
-                print(f"\n💡 我们将进行第 {attempt_count + 1}/{max_attempts} 次尝试...")
+                print(f"\n[提示] 我们将进行第 {attempt_count + 1}/{max_attempts} 次尝试...")
             else:
-                print("\n❌ 已达到最大尝试次数，请检查网络后重试程序。")
+                print("\n[错误] 已达到最大尝试次数，请检查网络后重试程序。")
                 return False
 
     return False
 
 
-def refresh_token_flow(generator: PixivTokenGenerator):
+def refresh_token_flow(generator: PixivTokenGenerator, env_path: Path) -> None:
     """处理刷新已有 Token 的流程。"""
-    print("\n🔄 刷新已有 Token")
+    print("\n刷新已有 Token")
     print("   如果您觉得当前的 Token 可能快要过期，可以使用此功能获取一个新的。")
 
-    existing_token = get_existing_refresh_token()
+    existing_token = get_existing_refresh_token(env_path)
     current_token = None
 
     if existing_token:
-        use_existing = input("👉 检测到已有 Token，是否直接用它刷新? (y/n): ").strip().lower()
+        use_existing = input("检测到已有 Token，是否直接用它刷新? (y/n): ").strip().lower()
         if use_existing == "y":
             current_token = existing_token
-            print("✅ 将使用现有Token进行刷新。")
+            print("[成功] 将使用现有Token进行刷新。")
 
     if not current_token:
         while True:
-            current_token = input("\n👉 请输入您要刷新的 Refresh Token (输入 'q' 退出): ").strip()
+            current_token = input("\n请输入您要刷新的 Refresh Token (输入 'q' 退出): ").strip()
             if current_token.lower() == "q":
-                print("❌ 操作已由用户手动取消。")
+                print("[错误] 操作已由用户手动取消。")
                 return
             if not current_token:
-                print("❗ Token 不能为空，请重新输入。")
+                print("[注意] Token 不能为空，请重新输入。")
                 continue
             break
 
-    print("\n⏳ 正在刷新 Token...")
+    print("\n正在刷新 Token...")
     try:
         token_response = generator.refresh_existing_token(current_token)
         if "refresh_token" in token_response:
             new_refresh_token = token_response["refresh_token"]
-            print("\n🎉 成功刷新！")
-            create_or_update_env_file(new_refresh_token)
+            print("\n[成功] 成功刷新！")
+            create_or_update_env_file(new_refresh_token, env_path)
         else:
-            print("\n❌ 刷新 Token 失败:")
+            print("\n[错误] 刷新 Token 失败:")
             print(json.dumps(token_response, indent=2, ensure_ascii=False))
             print("\n可能的原因: Token已过期或无效、网络问题。")
     except Exception as e:
-        print(f"\n❌ 刷新过程中发生意外错误: {e}")
+        print(f"\n[错误] 刷新过程中发生意外错误: {e}")
 
 
 def main():
@@ -306,12 +341,19 @@ def main():
         action="store_true",
         help="禁用 TLS 证书校验。仅在受信任的本地抓包/代理调试环境中使用。",
     )
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=DEFAULT_ENV_PATH,
+        help="指定要创建或更新的 .env 文件路径。默认写入 get_token.py 所在目录的 .env。",
+    )
     args = parser.parse_args()
+    env_path = args.env_file.expanduser()
 
     if args.insecure:
-        print("⚠️  已启用 --insecure：Token 请求将跳过 TLS 证书校验，请勿在生产或不可信网络中使用。")
+        print("[警告] 已启用 --insecure：Token 请求将跳过 TLS 证书校验，请勿在生产或不可信网络中使用。")
 
-    print_header()
+    print_header(env_path)
     generator = PixivTokenGenerator(insecure=args.insecure)
 
     while True:
@@ -324,17 +366,17 @@ def main():
         choice = input("请输入您的选择 (1-3): ").strip()
 
         if choice == "1":
-            if get_new_token_flow(generator):
+            if get_new_token_flow(generator, env_path):
                 break
         elif choice == "2":
-            refresh_token_flow(generator)
+            refresh_token_flow(generator, env_path)
             break
         elif choice == "3":
             break
         else:
-            print("\n❌ 无效选择，请输入 1, 2 或 3。")
+            print("\n[错误] 无效选择，请输入 1, 2 或 3。")
 
-    print("\n👋 感谢使用，再见！")
+    print("\n感谢使用，再见！")
     input("按回车键退出...")
 
 
@@ -342,5 +384,5 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\n\n❌ 程序已被用户中断。")
+        print("\n\n[错误] 程序已被用户中断。")
         sys.exit(1)

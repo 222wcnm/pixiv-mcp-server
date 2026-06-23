@@ -91,45 +91,51 @@ POSITIONAL_PARAM_NAMES = {
 }
 
 
-def _build_pagination(
-    json_result: Dict[str, Any],
+def _build_cursor_payload(
     *,
-    offset: Optional[int],
     api_method_name: str,
     args: tuple[Any, ...],
+    next_params: Optional[Dict[str, Any]],
     response_key: str,
     view: str,
     limit: int,
     show_nsfw: bool,
     error_message: str,
     not_found_message: str,
+    title: str,
 ) -> Dict[str, Any]:
-    """Build explicit stateless pagination metadata."""
-    next_url = json_result.get("next_url")
-    next_params = parse_next_url_params(next_url)
-    cursor = None
-    if next_params:
-        cursor = encode_cursor(
-            {
-                "api_method_name": api_method_name,
-                "args": list(args),
-                "next_params": next_params,
-                "response_key": response_key,
-                "view": view,
-                "limit": limit,
-                "show_nsfw": show_nsfw,
-                "error_message": error_message,
-                "not_found_message": not_found_message,
-            }
-        )
-    pagination: Dict[str, Any] = {
-        "next_url": next_url,
-        "cursor": cursor,
-        "has_more": bool(next_url),
+    return {
+        "api_method_name": api_method_name,
+        "args": list(args),
+        "next_params": next_params,
+        "response_key": response_key,
+        "view": view,
+        "limit": limit,
+        "show_nsfw": show_nsfw,
+        "error_message": error_message,
+        "not_found_message": not_found_message,
+        "title": title,
     }
-    if offset is not None:
-        pagination["current_offset"] = offset
-        pagination["next_offset"] = next_params.get("offset") if next_params else None
+
+
+def _build_pagination(
+    *,
+    cursor: Optional[str],
+    has_more: bool,
+    remaining_cached_count: int,
+    current_offset: Optional[Any] = None,
+    next_offset: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Build compact pagination metadata without Pixiv's verbose next_url."""
+    pagination: Dict[str, Any] = {
+        "has_more": has_more,
+        "cursor": cursor,
+        "remaining_cached_count": remaining_cached_count,
+    }
+    if current_offset is not None:
+        pagination["current_offset"] = current_offset
+    if next_offset is not None:
+        pagination["next_offset"] = next_offset
     return pagination
 
 
@@ -251,6 +257,162 @@ class ToolRegistry:
 3. 使用 download 工具下载作品
 4. 使用 manage_download_tasks 工具查询下载状态"""
 
+    def _build_list_response(
+        self,
+        items: list[Any],
+        *,
+        response_key: str,
+        view: str,
+        limit: int,
+        show_nsfw: bool,
+        filtered_count: int,
+        pagination: Dict[str, Any],
+        not_found_message: str,
+        title: str,
+    ) -> dict[str, Any]:
+        if not items:
+            data_key = "cards" if view == "cards" else response_key
+            return tool_ok(
+                {data_key: []},
+                meta={
+                    "message": not_found_message,
+                    "filtered_count": filtered_count,
+                    "pagination": pagination,
+                    "view": view,
+                },
+            )
+
+        if view == "raw":
+            data: Dict[str, Any] = {response_key: items}
+            if response_key == "illusts":
+                data["summary"] = [format_illust_summary(illust) for illust in items]
+            elif response_key == "user_previews":
+                data["summary"] = [format_user_summary(user) for user in items]
+            return tool_ok(
+                data,
+                meta={
+                    "filtered_count": filtered_count,
+                    "pagination": pagination,
+                    "view": view,
+                },
+            )
+
+        if response_key == "illusts":
+            cards = [_extract_card_from_illust(item) for item in items]
+        elif response_key == "user_previews":
+            cards = [_extract_card_from_user(item) for item in items]
+        else:
+            cards = items
+
+        markdown = render_cards_to_markdown(cards, title, show_nsfw, limit)
+
+        return tool_ok(
+            {"cards": cards},
+            meta={
+                "card_count": len(cards),
+                "display_count": len(cards),
+                "nsfw_filtered": not show_nsfw,
+                "filtered_count": filtered_count,
+                "pagination": pagination,
+                "view": view,
+            },
+            display_markdown=markdown,
+        )
+
+    async def _next_page_from_cache(
+        self,
+        cache_id: str,
+        *,
+        cache_offset: int = 0,
+        ctx: Optional[Context],
+    ) -> dict[str, Any]:
+        entry = self.state.get_pagination_cache(cache_id)
+        if entry is None:
+            return tool_error("分页缓存已过期或不可用，请重新发起原查询。")
+
+        payload = entry.cursor_payload
+        required_cursor_keys = {
+            "api_method_name",
+            "next_params",
+            "response_key",
+            "view",
+            "limit",
+            "show_nsfw",
+            "error_message",
+            "not_found_message",
+        }
+        if not required_cursor_keys.issubset(payload):
+            self.state.drop_pagination_cache(cache_id)
+            return tool_error("缓存 cursor 内容缺少必要字段。")
+
+        limit = int(payload["limit"])
+        next_params = payload.get("next_params")
+
+        if cache_offset < len(entry.items):
+            current_offset = cache_offset
+            next_cache_offset = min(cache_offset + limit, len(entry.items))
+            page_items = entry.items[cache_offset:next_cache_offset]
+
+            if next_cache_offset < len(entry.items):
+                cache_cursor = encode_cursor(
+                    {"cache_id": cache_id, "cache_offset": next_cache_offset}
+                )
+            elif next_params:
+                cache_cursor = encode_cursor(payload)
+            else:
+                cache_cursor = None
+
+            remaining_cached_count = len(entry.items) - next_cache_offset
+            pagination = _build_pagination(
+                cursor=cache_cursor,
+                has_more=bool(cache_cursor),
+                remaining_cached_count=remaining_cached_count,
+                current_offset=current_offset,
+                next_offset=(
+                    next_cache_offset
+                    if remaining_cached_count
+                    else next_params.get("offset")
+                    if isinstance(next_params, dict)
+                    else None
+                ),
+            )
+
+            if ctx:
+                await ctx.info(
+                    f"从本地分页缓存返回 {len(page_items)} 个结果，剩余 {remaining_cached_count} 个"
+                )
+
+            return self._build_list_response(
+                page_items,
+                response_key=str(payload["response_key"]),
+                view=str(payload["view"]),
+                limit=limit,
+                show_nsfw=bool(payload["show_nsfw"]),
+                filtered_count=0,
+                pagination=pagination,
+                not_found_message=str(payload["not_found_message"]),
+                title=str(payload.get("title", "作品列表")),
+            )
+
+        if not isinstance(next_params, dict) or not next_params:
+            return tool_error("分页缓存中没有更多结果。")
+
+        if ctx:
+            await ctx.info(f"本地分页缓存已耗尽，使用 Pixiv 分页参数翻页: {next_params}")
+
+        return await self._api_tool_handler(
+            str(payload["api_method_name"]),
+            *_args_for_cursor_payload(payload, next_params),
+            ctx=ctx,
+            response_key=str(payload["response_key"]),
+            view=str(payload["view"]),
+            limit=limit,
+            search_r18=bool(payload["show_nsfw"]),
+            error_message=str(payload["error_message"]),
+            not_found_message=str(payload["not_found_message"]),
+            **next_params,
+        )
+
     async def _api_tool_handler(
         self,
         api_method_name: str,
@@ -284,6 +446,7 @@ class ToolRegistry:
             await ctx.debug(f"调用 API: {api_method_name}")
 
         show_nsfw = kwargs.pop("search_r18", False)
+        title = kwargs.pop("title", "作品列表")
 
         try:
             api_method = getattr(self.state.api_client, api_method_name)
@@ -303,17 +466,18 @@ class ToolRegistry:
                 await ctx.warning(f"API 返回错误: {error}")
             return tool_error(f"{error_message}: {error}")
 
-        pagination = _build_pagination(
-            json_result,
-            offset=offset,
+        next_params = parse_next_url_params(json_result.get("next_url"))
+        cursor_payload = _build_cursor_payload(
             api_method_name=api_method_name,
             args=args,
+            next_params=next_params,
             response_key=response_key,
             view=view,
             limit=limit,
             show_nsfw=show_nsfw,
             error_message=error_message,
             not_found_message=not_found_message,
+            title=title,
         )
 
         items = json_result.get(response_key, [])
@@ -323,17 +487,6 @@ class ToolRegistry:
             filtered_count = len(items) - len(visible_items)
             items = visible_items
 
-        if not items:
-            data_key = "cards" if view == "cards" else response_key
-            return tool_ok(
-                {data_key: []},
-                meta={
-                    "message": not_found_message,
-                    "filtered_count": filtered_count,
-                    "pagination": pagination,
-                },
-            )
-
         proxy_base = self._proxy_base()
         if response_key == "illusts":
             inject_proxy_urls_into_illust_list(items, proxy_base=proxy_base)
@@ -342,46 +495,37 @@ class ToolRegistry:
         elif response_key == "trend_tags":
             inject_proxy_into_trend_tags(items, proxy_base=proxy_base)
 
-        if view == "raw":
-            data: Dict[str, Any] = {response_key: items}
-            if response_key == "illusts":
-                data["summary"] = [format_illust_summary(illust) for illust in items]
-            elif response_key == "user_previews":
-                data["summary"] = [format_user_summary(user) for user in items]
-            return tool_ok(
-                data,
-                meta={
-                    "filtered_count": filtered_count,
-                    "pagination": pagination,
-                    "view": view,
-                },
-            )
-
-        title = kwargs.get("title", "作品列表")
-
-        if response_key == "illusts":
-            cards = [_extract_card_from_illust(item) for item in items]
-        elif response_key == "user_previews":
-            cards = [_extract_card_from_user(item) for item in items]
+        page_items = items[:limit]
+        remaining_items = items[limit:]
+        if remaining_items:
+            cache_id = self.state.create_pagination_cache(remaining_items, cursor_payload)
+            cursor = encode_cursor({"cache_id": cache_id})
+        elif next_params:
+            cursor = encode_cursor(cursor_payload)
         else:
-            cards = items
+            cursor = None
 
-        markdown = render_cards_to_markdown(cards, title, show_nsfw, limit)
+        pagination = _build_pagination(
+            cursor=cursor,
+            has_more=bool(remaining_items or next_params),
+            remaining_cached_count=len(remaining_items),
+            current_offset=offset,
+            next_offset=next_params.get("offset") if next_params else None,
+        )
 
         if ctx:
-            await ctx.info(f"找到 {len(items)} 个结果，显示 {min(len(items), limit)} 个")
+            await ctx.info(f"找到 {len(items)} 个结果，返回 {len(page_items)} 个")
 
-        return tool_ok(
-            {"cards": cards},
-            meta={
-                "card_count": len(items),
-                "display_count": min(len(items), limit),
-                "nsfw_filtered": not show_nsfw,
-                "filtered_count": filtered_count,
-                "pagination": pagination,
-                "view": view,
-            },
-            display_markdown=markdown,
+        return self._build_list_response(
+            page_items,
+            response_key=response_key,
+            view=view,
+            limit=limit,
+            show_nsfw=show_nsfw,
+            filtered_count=filtered_count,
+            pagination=pagination,
+            not_found_message=not_found_message,
+            title=title,
         )
 
     async def next_page(
@@ -394,6 +538,15 @@ class ToolRegistry:
             payload = decode_cursor(cursor)
         except InvalidCursor as exc:
             return tool_error(str(exc))
+
+        cache_id = payload.get("cache_id")
+        if cache_id:
+            cache_offset = payload.get("cache_offset", 0)
+            if isinstance(cache_offset, bool) or not isinstance(cache_offset, int):
+                return tool_error("cache_offset 必须是整数。")
+            if cache_offset < 0:
+                return tool_error("cache_offset 不能为负数。")
+            return await self._next_page_from_cache(str(cache_id), cache_offset=cache_offset, ctx=ctx)
 
         required_cursor_keys = {
             "api_method_name",

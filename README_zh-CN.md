@@ -27,7 +27,7 @@ uv sync
 
 ```ini
 # Pixiv Refresh Token（Pixiv API 工具必需）
-# 获取方法见 get_token.py
+# 推荐运行 `uvx gppt login -j`，复制 JSON 中的 `refresh_token`
 PIXIV_REFRESH_TOKEN=your_refresh_token_here
 
 # (可选) 下载保存路径，默认为 ./downloads
@@ -38,6 +38,21 @@ HTTPS_PROXY=http://127.0.0.1:7890
 ```
 
 `HTTPS_PROXY` 会作为 PixivPy3 的 `http`/`https` requests 代理传入。预览图片反代拉取 Pixiv 上游图片时也会复用同一个代理地址。
+
+推荐的 Pixiv Refresh Token 获取方式：
+
+```powershell
+# 推荐：使用 gppt 的浏览器 OAuth 流程
+uvx gppt login -j
+
+# 如果网络需要代理
+$env:HTTPS_PROXY="http://127.0.0.1:7890"; uvx gppt login -j
+
+# 备用：使用项目内置的手动 callback 向导
+uv run python get_token.py --env-file .env
+```
+
+内置向导默认会把 `.env` 写到 `get_token.py` 所在目录。若写入失败，它会显示目标路径，并在你确认后打印完整的 `PIXIV_REFRESH_TOKEN=...` 行，方便手动保存。
 
 ### 3. 运行
 
