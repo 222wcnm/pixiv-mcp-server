@@ -1,0 +1,29 @@
+include LICENSE
+include README.md
+include README_zh-CN.md
+include pyproject.toml
+
+recursive-include pixiv_mcp_server *.py
+
+prune .claude
+prune .codex
+prune .github
+prune .mypy_cache
+prune .pytest_cache
+prune .ruff_cache
+prune .venv
+prune __pycache__
+prune build
+prune dist
+prune downloads
+prune tests
+
+exclude .coverage
+exclude .env
+exclude .env.example
+exclude .mcp.json
+exclude auth.json
+exclude uv.lock
+
+global-exclude *.py[cod]
+global-exclude __pycache__

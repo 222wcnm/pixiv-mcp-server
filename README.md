@@ -167,6 +167,22 @@ Pass that value to `next_page(cursor)` to continue.
 - `search_prompt`: Generate standard search instructions
 - `download_prompt`: Generate standard download flow instructions
 
+## 📦 Release (Maintainers)
+
+> **Versioning**: Update `[project].version` in `pyproject.toml` before uploading. PyPI does not allow reusing distribution filenames for the same project name, version, and distribution type.
+> **Credentials**: The release script uses `UV_PUBLISH_TOKEN` when set; otherwise it reads the matching `[pypi]` or `[testpypi]` token from `$HOME\.pypirc`.
+
+```powershell
+# Build + test + sdist safety check + package metadata validation (no upload)
+.\scripts\pypi_release.ps1
+
+# Upload to TestPyPI
+.\scripts\pypi_release.ps1 -TestPyPI -Upload
+
+# Upload to PyPI
+.\scripts\pypi_release.ps1 -Upload
+```
+
 ## ⚠️ Disclaimer
 
 This project is for educational and research purposes only. All Pixiv image copyrights belong to their respective authors. Do not use this project for illegal scraping or commercial purposes. Use at your own risk.

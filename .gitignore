@@ -33,6 +33,9 @@ Thumbs.db
 # Local Claude configuration
 .claude/
 
+# Local agent notes
+AGENTS.md
+
 # Python build artifacts
 dist/
 build/

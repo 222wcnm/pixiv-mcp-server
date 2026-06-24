@@ -168,6 +168,22 @@ HTTP 与 SSE transport 本身不提供鉴权。如果监听 `0.0.0.0` 等非本�
 - `search_prompt`: 生成标准的搜索指令
 - `download_prompt`: 生成标准的下载流程指令
 
+## 📦 发布 (维护者)
+
+> **版本号**: 上传 PyPI 前先更新 `pyproject.toml` 中的 `[project].version`。PyPI 不允许复用同一项目名、版本号和分发类型组合生成的文件名。
+> **凭据**: 发布脚本优先使用 `UV_PUBLISH_TOKEN`；未设置时，会读取 `$HOME\.pypirc` 中对应的 `[pypi]` 或 `[testpypi]` token。
+
+```powershell
+# 构建 + 测试 + sdist 安全检查 + 包元数据校验（不上传）
+.\scripts\pypi_release.ps1
+
+# 上传到 TestPyPI
+.\scripts\pypi_release.ps1 -TestPyPI -Upload
+
+# 上传到 PyPI
+.\scripts\pypi_release.ps1 -Upload
+```
+
 ## ⚠️ 免责声明
 
 本项目仅供学习交流使用。所有 Pixiv 图片版权归原作者所有。请勿将本项目用于非法抓取或商业用途。使用本项目产生的任何后果由使用者自行承担。
